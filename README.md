@@ -69,6 +69,36 @@ Yatra/
 └── .github/workflows/ci.yml
 ```
 
+## Application Flow
+
+```text
+Browser (React)
+    │
+    ├── Login / Register / Role Guard
+    │
+    ▼
+REST API (Express at /api/v1)
+    │
+    ├── JWT and role authorization
+    ├── Business workflow and validation
+    │
+    ▼
+Supabase
+    ├── PostgreSQL database
+    ├── Authentication data
+    └── Private notice media storage
+```
+
+### Typical workflows
+
+1. A student registers and submits a hostel profile.
+2. A warden reviews the pending student account and approves or rejects it.
+3. The student logs in and submits an out-pass request.
+4. The warden sees the pass queue and accepts or rejects the request.
+5. The gate guard verifies the approved pass and records the student's OUT or IN movement.
+6. Students manage complaints and meal reviews; wardens process them and publish notices.
+7. Administrators approve wardens and guards and monitor hostel operations.
+
 ## Prerequisites
 
 - Node.js 22 or newer
@@ -76,7 +106,9 @@ Yatra/
 - A Supabase project
 - Docker and Docker Compose for containerized deployment
 
-## Local Development
+## Frontend and Backend Setup
+
+Run the backend and frontend in separate terminals. The frontend calls the backend through `VITE_API_BASE_URL`, and the backend allows browser requests only from `FRONTEND_ORIGIN`.
 
 ### 1. Clone the repository
 
@@ -85,7 +117,7 @@ git clone https://github.com/Snehlata13-web/Yatra.git
 cd Yatra
 ```
 
-### 2. Configure and start the backend
+### 2. Start the backend
 
 ```bash
 cd server
@@ -109,9 +141,18 @@ LOG_LEVEL=info
 NEW_RELIC_ENABLED=false
 ```
 
+Before starting the API, create the required Supabase database objects and configure Supabase authentication for your project. For warden notices, apply:
+
+```bash
+# Execute this migration in Supabase SQL Editor
+supabase/migrations/20261028_create_notices.sql
+```
+
+The migration creates the notice and private media setup used by the notice APIs. `SUPABASE_SERVICE_ROLE_KEY` is used only by the backend to create secure signed upload and download URLs.
+
 Use a separate Supabase project for local development and staging. Never use production data or real credentials in a local test environment.
 
-### 3. Configure and start the frontend
+### 3. Start the frontend
 
 Open another terminal:
 
@@ -132,18 +173,50 @@ VITE_API_BASE_URL=http://localhost:3000/api/v1
 
 If `VITE_API_BASE_URL` is unset, the frontend uses the configured hosted API default.
 
-## Supabase Setup
+## Frontend Capabilities
 
-Create the required authentication and database objects in your Supabase project. For notice media, apply the bundled migration:
+The React application uses role guards and route-level navigation to give every account the correct workspace.
 
-```bash
-# Run in Supabase SQL Editor, or with your normal Supabase migration workflow
-supabase/migrations/20261028_create_notices.sql
+| Workspace | Main screens |
+|---|---|
+| Student | Dashboard, passes, pass request, complaints, attendance, meal reviews, notices, and profile |
+| Warden | Dashboard, pass approvals, student approvals, attendance, complaint management, meal reviews, notices, and profile |
+| Gate Guard | Gate desk and verified-pass history |
+| Admin | Dashboard, staff approvals, student management, attendance, passes, complaints, meal reviews, and notices |
+
+Frontend source layout:
+
+```text
+client/src/
+├── api/            Shared HTTP client and backend service functions
+├── components/     Reusable layout, form, dialog, and feedback UI
+├── context/        Authentication and toast providers
+├── pages/          Role-specific screens
+├── routes/         Guest and role route protection
+├── config/         API endpoints, roles, navigation, and workflow status values
+└── styles/         Design tokens and plain-CSS layout, components, and pages
 ```
 
-The notice migration creates the `notices` storage-backed records and the private `warden-notices` Storage bucket. The backend needs `SUPABASE_SERVICE_ROLE_KEY` to generate signed upload and download URLs.
+The frontend stores the JWT using its token storage module and adds it to protected API requests. A `401` response is handled by clearing the session and redirecting back to authentication.
 
-> The service-role key must remain server-only. It must never be placed in `VITE_*` variables, browser code, logs, or Git.
+## Backend Modules
+
+The backend is an Express REST API organized by feature module. Each module contains routes, controllers, services, and model or data-access logic where needed.
+
+| Module | Responsibility |
+|---|---|
+| `auth` | User registration, login, password handling, and account status checks |
+| `users` | User lookup and profile updates |
+| `students` | Student profile and student-specific operations |
+| `wardens` | Warden operations and student approval queue |
+| `admins` | Administrator operations and staff approval queue |
+| `passes` | Student pass creation and pass queries |
+| `approvals` | Warden approval and rejection decisions |
+| `guards` | Approved-pass lookup and gate OUT/IN tracking |
+| `attendance` | Hostel attendance operations |
+| `complaints` | Complaint submission and role-based lifecycle updates |
+| `food` | Meal review submission and filtering |
+| `notices` | Warden notices and signed media upload/download URLs |
 
 ## API Overview
 
@@ -166,6 +239,29 @@ Routes are grouped under `/api/v1`:
 | `/complaints` | Student and warden complaint workflows |
 | `/food` | Meal review submission and filtering |
 | `/notices` | Warden notice and private media management |
+
+### Authentication and registration
+
+- `POST /api/v1/auth/register` creates an account and, for student accounts, a linked student profile.
+- `POST /api/v1/auth/login` returns a JWT for approved accounts.
+- Student accounts remain pending until a warden approves them.
+- Warden and guard accounts remain pending until an administrator approves them.
+- All protected routes use a JWT bearer token and enforce role permissions.
+
+### Pass workflow
+
+1. A student sends `POST /api/v1/passes`.
+2. The pass enters the pending state.
+3. A warden reviews the pass through `/api/v1/approvals`.
+4. An approved pass becomes available to gate guards.
+5. A guard records the student's OUT and later IN movement.
+
+### Complaint workflow
+
+1. A student creates a complaint.
+2. The warden accepts and starts work.
+3. The warden marks work as awaiting confirmation.
+4. The student confirms resolution or reopens the complaint.
 
 ### Core health check
 
@@ -223,7 +319,22 @@ sudo docker compose ps
 curl --fail http://127.0.0.1:3000/health
 ```
 
-Put Nginx in front of the API for public HTTP/HTTPS access. Keep port `3000` closed to public inbound traffic and configure TLS before production use. The included Nginx example and detailed deployment procedure are available in [server/README.md](server/README.md).
+Put Nginx in front of the API for public HTTP/HTTPS access. Keep port `3000` closed to public inbound traffic and configure TLS before production use.
+
+## Production Checklist
+
+1. Create and configure a dedicated production Supabase project.
+2. Apply the required database migrations.
+3. Create a strong JWT secret and keep it identical across API instances.
+4. Store Supabase and New Relic credentials only in server-side environment configuration.
+5. Set `FRONTEND_ORIGIN` to the exact HTTPS frontend origin.
+6. Set `VITE_API_BASE_URL` to the public HTTPS API URL.
+7. Build the frontend with `npm run build`.
+8. Deploy the frontend through a CDN or static host.
+9. Deploy the backend through Docker Compose behind Nginx.
+10. Restrict security groups and database privileges.
+11. Verify `/health`, login, account approval, pass, and complaint flows.
+12. Replace HTTP and placeholder values before accepting real student data.
 
 ## Security
 
@@ -246,5 +357,3 @@ Put Nginx in front of the API for public HTTP/HTTPS access. Keep port `3000` clo
 ## Repository
 
 - GitHub: [Snehlata13-web/Yatra](https://github.com/Snehlata13-web/Yatra)
-- Backend guide: [server/README.md](server/README.md)
-- Frontend guide: [client/README.md](client/README.md)
